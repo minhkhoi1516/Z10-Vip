@@ -1,0 +1,38 @@
+# Gradle & Build outputs
+.gradle/
+.kotlin/
+build/
+**/build/
+*.hprof
+captures/
+
+# Local & IDE config
+local.properties
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Signing keys & secrets (never commit!)
+keystore.properties
+signing.properties
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+
+# Binaries, Release APKs & Reverse-Engineering Research Archives
+*.apk
+*.apks
+*.xapk
+*.aab
+*.dex
+*.odex
+*.vdex
+*.art
+dist/
+_research_archive/
+Gamecube iqoo/
+scratch/

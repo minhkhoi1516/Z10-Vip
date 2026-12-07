@@ -1,0 +1,148 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <queries>
+        <package android:name="com.android.camera" />
+        <package android:name="com.vivo.gallery" />
+        <package android:name="com.vivo.gamecube" />
+        <package android:name="com.vivo.gamewatch" />
+        <package android:name="com.vivo.pem" />
+        <package android:name="com.android.systemui" />
+        <package android:name="com.vivo.systemuiplugin" />
+        <package android:name="com.vivo.musicwidgetmix" />
+        <package android:name="com.vivo.aod" />
+        <package android:name="com.bbk.launcher2" />
+        <package android:name="com.google.android.googlequicksearchbox" />
+        <package android:name="com.vivo.videoeditor" />
+        <package android:name="com.vivo.audiofx" />
+        <package android:name="com.android.bbksoundrecorder" />
+        <package android:name="com.skb8.vivotool" />
+    </queries>
+
+    <application
+        android:name=".Z10CamApplication"
+        android:allowBackup="true"
+        android:enableOnBackInvokedCallback="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:localeConfig="@xml/locales_config"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Z10Cam">
+
+        <meta-data
+            android:name="xposeddescription"
+            android:value="@string/xposed_description" />
+
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- Dynamic Launcher Icon Aliases (4 built-in adaptive anime icons) -->
+        <activity-alias
+            android:name=".LauncherArya"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherMahiru"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_mahiru"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_mahiru_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherKaoruko"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_kaoruko"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_kaoruko_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherNeko"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_neko"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_neko_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <provider
+            android:name=".provider.CameraTelemetryProvider"
+            android:authorities="com.arya.z10suite.telemetry"
+            android:exported="true"
+            android:multiprocess="false" />
+
+        <provider
+            android:name=".provider.Z10BackdropProvider"
+            android:authorities="com.arya.z10suite.backdrop"
+            android:exported="true"
+            android:multiprocess="false" />
+
+        <service
+            android:name=".tiles.RefreshRateTileService"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="Z10 Hz"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".tiles.CircleToSearchTileService"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="Circle Search"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name="androidx.appcompat.app.AppLocalesMetadataHolderService"
+            android:enabled="false"
+            android:exported="false">
+            <meta-data
+                android:name="autoStoreLocales"
+                android:value="true" />
+        </service>
+    </application>
+</manifest>
