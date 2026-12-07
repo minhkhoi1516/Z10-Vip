@@ -29,6 +29,7 @@ import com.z10cam.hooks.origin.rom.NotificationBadgeUnlockHook
 import com.z10cam.hooks.origin.rom.Q1VideoEnhanceUnlockHook
 import com.z10cam.hooks.origin.rom.RestrictedSettingsBypassHook
 import com.z10cam.hooks.origin.rom.SafeMediaVolumeUnlockHook
+import com.z10cam.hooks.origin.rom.ThermalAnimUnlockHook
 import com.z10cam.hooks.origin.rom.UniversalMultiWindowHook
 import com.z10cam.hooks.origin.rom.VideoEditorUnlockHook
 import com.z10cam.hooks.origin.xcompat.AndroidAppHelper
@@ -117,6 +118,9 @@ object OriginHookRouter {
         safeRun(module, "NotificationBadgeUnlock.framework") {
             NotificationBadgeUnlockHook.hookSystemServer(module, param.classLoader)
         }
+        safeRun(module, "ThermalAnimUnlock.framework") {
+            ThermalAnimUnlockHook.hookSystemServer(module, param.classLoader)
+        }
     }
 
     fun onPackageReady(
@@ -188,6 +192,9 @@ object OriginHookRouter {
                     safeRun(module, "CustomHapticSpring[plugin-watch]") {
                         CustomHapticAndSpringHook.hook(module, pluginCl)
                     }
+                    safeRun(module, "ThermalAnimUnlock[plugin-watch]") {
+                        ThermalAnimUnlockHook.hookSystemUiBlurFps(module, pluginCl)
+                    }
                 }
             }
 
@@ -207,6 +214,9 @@ object OriginHookRouter {
                 }
                 safeRun(module, "CustomHapticSpring[plugin]") {
                     CustomHapticAndSpringHook.hook(module, cl)
+                }
+                safeRun(module, "ThermalAnimUnlock[plugin]") {
+                    ThermalAnimUnlockHook.hookSystemUiBlurFps(module, cl)
                 }
             }
 

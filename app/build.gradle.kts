@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.androidApplication)
     alias(libs.plugins.composeCompiler)
@@ -37,13 +39,43 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    val keystorePropsFile = rootProject.file("keystore.properties")
+    val keystoreProps = Properties().apply {
+        if (keystorePropsFile.isFile) {
+            keystorePropsFile.inputStream().use(::load)
+        }
+    }
+    val releaseStoreFile = keystoreProps.getProperty("storeFile")?.let { rootProject.file(it) }
+    val hasReleaseSigning = releaseStoreFile != null && releaseStoreFile.isFile &&
+        !keystoreProps.getProperty("storePassword").isNullOrBlank() &&
+        !keystoreProps.getProperty("keyAlias").isNullOrBlank() &&
+        !keystoreProps.getProperty("keyPassword").isNullOrBlank()
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = keystoreProps.getProperty("storePassword")
+                keyAlias = keystoreProps.getProperty("keyAlias")
+                keyPassword = keystoreProps.getProperty("keyPassword")
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
             // Release mode (debuggable=false -> full ART AOT + Compose release speed, zero debug overhead)
             // Keep R8 disabled so JBR 25 host JVM never crashes & Xposed/DexKit reflection stays 100% intact.
             isMinifyEnabled = false
             isShrinkResources = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
         debug {
             isMinifyEnabled = false

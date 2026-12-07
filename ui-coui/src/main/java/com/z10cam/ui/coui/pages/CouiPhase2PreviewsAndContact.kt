@@ -4,9 +4,11 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -31,11 +34,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -50,6 +55,9 @@ import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.SmallTitle
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.theme.COUITheme
+import kotlin.math.PI
+import kotlin.math.sin
+import kotlinx.coroutines.delay
 
 private const val GITHUB_REPO_URL = "https://github.com/minhkhoi1516/Z10-Vip"
 private const val GITHUB_ISSUE_URL = "https://github.com/minhkhoi1516/Z10-Vip/issues/new"
@@ -65,28 +73,31 @@ private data class PreviewMotion(
 )
 
 private fun previewMotionFor(preset: Int, opened: Boolean): PreviewMotion = when (preset) {
-    // Exact Open/Close split from LauncherAnimationPresetHook.profileFor(preset, opened, yFrac=0.72f)
+    // Mirrors exact 6-axis Open/Close springs in LauncherAnimationPresetHook.providerProfileFor()
     1 -> if (opened) {
-        PreviewMotion(PreviewAxis(0.88f, 620f), PreviewAxis(0.88f, 580f), PreviewAxis(0.96f, 685f), PreviewAxis(0.96f, 685f), PreviewAxis(0.95f, 685f), CoreR.string.preview_anim_1)
+        PreviewMotion(PreviewAxis(0.89f, 640f), PreviewAxis(0.89f, 600f), PreviewAxis(0.94f, 685f), PreviewAxis(0.95f, 740f), PreviewAxis(0.94f, 685f), CoreR.string.preview_anim_1)
     } else {
-        PreviewMotion(PreviewAxis(0.87f, 350f), PreviewAxis(0.87f, 320f), PreviewAxis(0.88f, 350f), PreviewAxis(0.90f, 365f), PreviewAxis(0.92f, 395f), CoreR.string.preview_anim_1)
+        PreviewMotion(PreviewAxis(0.88f, 360f), PreviewAxis(0.88f, 340f), PreviewAxis(0.90f, 370f), PreviewAxis(0.92f, 395f), PreviewAxis(0.94f, 420f), CoreR.string.preview_anim_1)
     }
     2 -> if (opened) {
-        PreviewMotion(PreviewAxis(1.00f, 540f), PreviewAxis(1.00f, 520f), PreviewAxis(1.00f, 580f), PreviewAxis(1.00f, 580f), PreviewAxis(1.00f, 600f), CoreR.string.preview_anim_2)
+        PreviewMotion(PreviewAxis(1.04f, 580f), PreviewAxis(1.04f, 560f), PreviewAxis(1.04f, 620f), PreviewAxis(1.04f, 680f), PreviewAxis(1.04f, 640f), CoreR.string.preview_anim_2)
     } else {
-        PreviewMotion(PreviewAxis(1.00f, 265f), PreviewAxis(1.00f, 240f), PreviewAxis(1.00f, 240f), PreviewAxis(1.00f, 255f), PreviewAxis(1.00f, 300f), CoreR.string.preview_anim_2)
+        PreviewMotion(PreviewAxis(1.04f, 265f), PreviewAxis(1.04f, 245f), PreviewAxis(1.04f, 250f), PreviewAxis(1.04f, 275f), PreviewAxis(1.04f, 310f), CoreR.string.preview_anim_2)
     }
     3 -> if (opened) {
-        PreviewMotion(PreviewAxis(0.96f, 460f), PreviewAxis(0.92f, 438f), PreviewAxis(0.98f, 460f), PreviewAxis(0.98f, 445f), PreviewAxis(0.96f, 438f), CoreR.string.preview_anim_3)
+        PreviewMotion(PreviewAxis(0.94f, 520f), PreviewAxis(0.90f, 480f), PreviewAxis(0.98f, 560f), PreviewAxis(0.98f, 640f), PreviewAxis(0.96f, 540f), CoreR.string.preview_anim_3)
     } else {
-        PreviewMotion(PreviewAxis(0.86f, 168f), PreviewAxis(0.80f, 148f), PreviewAxis(0.98f, 311f), PreviewAxis(0.95f, 323f), PreviewAxis(0.95f, 323f), CoreR.string.preview_anim_3)
+        PreviewMotion(PreviewAxis(0.87f, 285f), PreviewAxis(0.85f, 240f), PreviewAxis(0.98f, 460f), PreviewAxis(0.95f, 440f), PreviewAxis(0.96f, 480f), CoreR.string.preview_anim_3)
     }
     else -> PreviewMotion(PreviewAxis(0.90f, 340f), PreviewAxis(0.90f, 340f), PreviewAxis(0.90f, 340f), PreviewAxis(0.90f, 340f), PreviewAxis(0.90f, 340f), CoreR.string.preview_anim_0)
 }
 
 /**
- * Multi-axis real-physics interactive preview for App Open/Close Animation Presets.
- * Mirrors the exact per-axis (X, Y, Width, Height, Radius) Open vs Close springs in LauncherAnimationPresetHook.
+ * Multi-layer real-physics interactive preview for App Open/Close Animation Presets.
+ * Mirrors LauncherAnimationPresetHook's per-OS springs + signature choreography:
+ * - iOS 26/27: 3D radial surrounding-icon scatter/gather + liquid droplet warp
+ * - ColorOS 17: zero-overshoot frosted workspace sink/dim + velvety bloom
+ * - HyperOS 4: curved-arc swoop + target icon elastic landing squish on Close
  */
 @Composable
 fun CouiAppAnimPresetPreview(
@@ -94,8 +105,25 @@ fun CouiAppAnimPresetPreview(
     antiThermal: Boolean,
 ) {
     var opened by remember { mutableStateOf(false) }
+    var prevOpened by remember { mutableStateOf(false) }
+    val landingSquish = remember { Animatable(1f) }
     val motion = previewMotionFor(preset, opened)
     val label = stringResource(motion.labelRes)
+
+    LaunchedEffect(opened, preset) {
+        val justClosed = prevOpened && !opened
+        prevOpened = opened
+        if (justClosed && preset == 3) {
+            // Mirrors HomeChoreography HyperOS 4 target icon elastic landing squish
+            delay(135L)
+            landingSquish.animateTo(0.78f, tween(durationMillis = 55))
+            landingSquish.animateTo(1.11f, tween(durationMillis = 90))
+            landingSquish.animateTo(0.97f, tween(durationMillis = 65))
+            landingSquish.animateTo(1.00f, tween(durationMillis = 60))
+        } else {
+            landingSquish.snapTo(1f)
+        }
+    }
 
     val progX by animateFloatAsState(
         targetValue = if (opened) 1f else 0f,
@@ -122,7 +150,24 @@ fun CouiAppAnimPresetPreview(
         animationSpec = spring(dampingRatio = motion.r.damping, stiffness = motion.r.stiffness),
         label = "couiAnimPreviewRad",
     )
-    val bgScale = 1f - (0.06f * progW.coerceIn(0f, 1.15f))
+
+    val pClamped = progW.coerceIn(0f, 1.15f)
+    val bgScale = when (preset) {
+        2 -> 1f - (0.09f * pClamped.coerceAtMost(1f)) // ColorOS 17 deep frosted sink
+        3 -> 1f - (0.07f * pClamped)                  // HyperOS 4 springy workspace depth
+        else -> 1f - (0.06f * pClamped)
+    }
+    val bgAlpha = when (preset) {
+        2 -> (1f - 0.52f * pClamped.coerceAtMost(1f)).coerceIn(0.45f, 1f)
+        1 -> (1f - 0.28f * pClamped.coerceAtMost(1f)).coerceIn(0.65f, 1f)
+        else -> (1f - 0.18f * pClamped.coerceAtMost(1f)).coerceIn(0.75f, 1f)
+    }
+    // iOS 26/27 mid-flight liquid droplet warp (peaks cleanly at progress 0.5, zero at endpoints)
+    val dropletWave = if (preset == 1) sin(PI * progW.coerceIn(0f, 1f)).toFloat() else 0f
+    val cardScaleX = landingSquish.value * (1f - 0.045f * dropletWave)
+    val cardScaleY = (2f - landingSquish.value).coerceIn(0.86f, 1.16f).let { inv ->
+        (if (preset == 3) (0.35f * inv + 0.65f * landingSquish.value) else 1f) * (1f + 0.055f * dropletWave)
+    }
 
     Column(
         modifier = Modifier
@@ -161,22 +206,37 @@ fun CouiAppAnimPresetPreview(
                 .clickable { opened = !opened },
             contentAlignment = Alignment.Center,
         ) {
-            // Mini wallpaper icons grid that scales smoothly behind opening app
+            // Surrounding wallpaper icons: iOS 26/27 scatters radially outward; ColorOS 17 dims into frost
+            val scatterOffsets = listOf(-24f, 10f, 22f, 34f)
             Row(
                 modifier = Modifier
                     .scale(bgScale)
+                    .alpha(bgAlpha)
                     .padding(horizontal = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                listOf(Color(0xFF38BDF8), Color(0xFF34D399), Color(0xFFFBBF24), Color(0xFFF472B6)).forEach { col ->
+                listOf(Color(0xFF38BDF8), Color(0xFF34D399), Color(0xFFFBBF24), Color(0xFFF472B6)).forEachIndexed { idx, col ->
+                    val scatterX = if (preset == 1) (scatterOffsets[idx] * pClamped).dp else 0.dp
+                    val scatterY = if (preset == 1) (((idx % 2) * 2 - 1) * 9f * pClamped).dp else 0.dp
+                    val iconScale = if (preset == 1) (1f - 0.16f * pClamped).coerceIn(0.75f, 1.08f) else 1f
                     Box(
                         modifier = Modifier
+                            .offset(x = scatterX, y = scatterY)
+                            .scale(iconScale)
                             .size(34.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(col.copy(alpha = 0.28f)),
+                            .background(col.copy(alpha = 0.30f)),
                     )
                 }
+            }
+            // ColorOS 17 frosted glass veil
+            if (preset == 2) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF0B1120).copy(alpha = (0.34f * pClamped).coerceIn(0f, 0.38f))),
+                )
             }
             // Off-center icon -> full window morph showing genuine curved X/Y/W/H trajectory differences
             val widthFrac = (0.16f + (0.80f * progW)).coerceIn(0.14f, 0.98f)
@@ -188,6 +248,10 @@ fun CouiAppAnimPresetPreview(
                     .offset(x = offsetX, y = offsetY)
                     .fillMaxWidth(widthFrac)
                     .height(heightDp)
+                    .graphicsLayer {
+                        scaleX = cardScaleX
+                        scaleY = cardScaleY
+                    }
                     .clip(RoundedCornerShape(cardRadius.coerceAtLeast(8.dp)))
                     .background(
                         Brush.linearGradient(listOf(Color(0xFF3B82F6), Color(0xFF6366F1))),
