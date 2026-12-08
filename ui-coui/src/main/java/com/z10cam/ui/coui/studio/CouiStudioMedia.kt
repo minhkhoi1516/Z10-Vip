@@ -113,6 +113,7 @@ fun rememberStudioTabBitmaps(customTabIcons: Map<Int, String>): Map<Int, ImageBi
 fun CouiStudioBackdropLayer(
     studio: StudioCustomization,
     isDark: Boolean,
+    backdropActive: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     if (!studio.hasActiveBackground) return
@@ -174,7 +175,8 @@ fun CouiStudioBackdropLayer(
                         muted = studio.bgVideoMuted,
                         fillCrop = studio.bgVideoScaleMode != 0,
                         speed = studio.bgVideoSpeed,
-                        keepScreenOn = studio.keepScreenOn,
+                        needsLocalBlurSync = studio.bgBlurRadius > 0.5f,
+                        needsBackdropClock = backdropActive || studio.bgBlurRadius > 0.5f,
                         modifier = Modifier.fillMaxSize().then(blurModifier),
                     )
                 }
@@ -239,9 +241,8 @@ fun CouiStudioHeroMediaLayer(
 }
 
 /**
- * Pure draw-phase invalidation clock ticked ONLY when TextureView delivers a new video frame.
- * Invalidates Compose GraphicsLayers (layerBackdrop & Modifier.blur) with ZERO recomposition so
- * background/hero videos never visually freeze during notifications, ADB taps, or idle windows.
+ * Draw-phase invalidation clock ticked ONLY when glass backdrop or blur actually needs redrawing.
+ * Throttled to ~12fps so HWUI/Vulkan blur never fights the main UI or Recents swipe animation.
  */
 internal object CouiVideoFrameClock {
     private val tickState = mutableLongStateOf(0L)
@@ -251,17 +252,18 @@ internal object CouiVideoFrameClock {
         get() = tickState.longValue
 
     fun notifyFrame() {
-        // Throttle full-screen Vulkan backdrop blur re-invalidation to ~24fps (TextureView stays native FPS)
+        if (!UserActivityMonitor.isWindowFocused.value) return
         val now = android.os.SystemClock.uptimeMillis()
-        if (now - lastNotifyMs < 40L) return
+        if (now - lastNotifyMs < 80L) return
         lastNotifyMs = now
         tickState.longValue = tickState.longValue + 1L
     }
 }
 
 /**
- * Ultra-lightweight hardware-decoded MP4 video background using TextureView + MediaPlayer.
- * Automatically pauses on ON_STOP and releases on dispose -> ZERO background battery drain.
+ * Hardware-decoded MP4 video background using opaque TextureView + MediaPlayer.
+ * Pauses IMMEDIATELY on window focus loss (swipe to Recents) and ON_PAUSE so BBKLauncher2
+ * gets full GPU/CPU headroom during recents gestures with zero codec/Binder stalls.
  */
 @Composable
 internal fun StudioLoopingVideoSurface(
@@ -269,19 +271,26 @@ internal fun StudioLoopingVideoSurface(
     muted: Boolean,
     fillCrop: Boolean,
     speed: Float,
-    keepScreenOn: Boolean = false,
+    needsLocalBlurSync: Boolean = false,
+    needsBackdropClock: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val playerHolder = remember(videoFile.absolutePath) { VideoPlayerHolder() }
-    val lastTouchMs by UserActivityMonitor.lastInteractionElapsedMs.collectAsState()
-
-    // Ensure playback resumes seamlessly whenever focus/interaction returns (e.g. after transient system overlay)
-    LaunchedEffect(lastTouchMs, videoFile.absolutePath) {
-        playerHolder.resume()
+    val windowFocused by UserActivityMonitor.isWindowFocused.collectAsState()
+    var isResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
     }
 
-    LaunchedEffect(muted, speed) {
+    LaunchedEffect(windowFocused, isResumed, videoFile.absolutePath) {
+        if (windowFocused && isResumed) {
+            playerHolder.resume()
+        } else {
+            playerHolder.pause()
+        }
+    }
+
+    LaunchedEffect(muted, speed, videoFile.absolutePath) {
         playerHolder.updatePlayback(muted, speed)
     }
 
@@ -289,10 +298,14 @@ internal fun StudioLoopingVideoSurface(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
-                    playerHolder.resume()
+                    isResumed = true
+                    if (UserActivityMonitor.isWindowFocused.value) playerHolder.resume()
                 }
                 Lifecycle.Event.ON_PAUSE,
-                Lifecycle.Event.ON_STOP -> playerHolder.pause()
+                Lifecycle.Event.ON_STOP -> {
+                    isResumed = false
+                    playerHolder.pause()
+                }
                 else -> Unit
             }
         }
@@ -303,18 +316,33 @@ internal fun StudioLoopingVideoSurface(
         }
     }
 
-    AndroidView(
-        modifier = modifier.drawWithContent {
+    val viewModifier = if (needsLocalBlurSync) {
+        modifier.drawWithContent {
             CouiVideoFrameClock.frameTick
             drawContent()
-        },
+        }
+    } else {
+        modifier
+    }
+
+    AndroidView(
+        modifier = viewModifier,
         factory = { ctx: Context ->
             TextureView(ctx).apply {
-                isOpaque = false
+                isOpaque = true
                 this.keepScreenOn = false
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-                        playerHolder.attach(this@apply, Surface(st), videoFile, muted, fillCrop, speed)
+                        playerHolder.attach(
+                            tv = this@apply,
+                            surf = Surface(st),
+                            file = videoFile,
+                            muted = muted,
+                            fillCrop = fillCrop,
+                            speed = speed,
+                            shouldPlay = UserActivityMonitor.isWindowFocused.value &&
+                                lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+                        )
                     }
 
                     override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
@@ -327,14 +355,15 @@ internal fun StudioLoopingVideoSurface(
                     }
 
                     override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
-                        this@apply.invalidate()
-                        CouiVideoFrameClock.notifyFrame()
+                        if (playerHolder.notifyBackdropClock) {
+                            CouiVideoFrameClock.notifyFrame()
+                        }
                     }
                 }
             }
         },
         update = { tv ->
-            tv.keepScreenOn = false
+            playerHolder.notifyBackdropClock = needsBackdropClock
             playerHolder.applyScaleTransform(tv, fillCrop)
             playerHolder.updatePlayback(muted, speed)
         },
@@ -347,6 +376,17 @@ private class VideoPlayerHolder {
     private var videoW: Int = 0
     private var videoH: Int = 0
     private var prepared = false
+    private var desiredPlaying = true
+    private var lastMuted: Boolean? = null
+    private var lastSpeed: Float = 1f
+    private var lastViewW: Int = -1
+    private var lastViewH: Int = -1
+    private var lastVideoW: Int = -1
+    private var lastVideoH: Int = -1
+    private var lastFillCrop: Boolean? = null
+    private val transformMatrix = Matrix()
+    @Volatile
+    var notifyBackdropClock: Boolean = false
 
     fun attach(
         tv: TextureView,
@@ -355,9 +395,14 @@ private class VideoPlayerHolder {
         muted: Boolean,
         fillCrop: Boolean,
         speed: Float,
+        shouldPlay: Boolean,
     ) {
         release()
         surface = surf
+        desiredPlaying = shouldPlay
+        lastMuted = muted
+        val targetSpeed = speed.coerceIn(0.25f, 2.5f)
+        lastSpeed = targetSpeed
         runCatching {
             val mp = MediaPlayer().apply {
                 setAudioAttributes(
@@ -379,15 +424,21 @@ private class VideoPlayerHolder {
                 }
                 setOnPreparedListener { ready ->
                     prepared = true
-                    runCatching {
-                        ready.playbackParams = ready.playbackParams.setSpeed(speed.coerceIn(0.25f, 2.5f))
+                    if (kotlin.math.abs(lastSpeed - 1f) > 0.01f) {
+                        runCatching {
+                            ready.playbackParams = ready.playbackParams.setSpeed(lastSpeed)
+                        }
                     }
-                    ready.start()
+                    if (desiredPlaying) {
+                        ready.start()
+                    }
                 }
                 setOnCompletionListener { done ->
-                    runCatching {
-                        done.seekTo(0)
-                        done.start()
+                    if (desiredPlaying) {
+                        runCatching {
+                            done.seekTo(0)
+                            done.start()
+                        }
                     }
                 }
                 prepareAsync()
@@ -398,21 +449,42 @@ private class VideoPlayerHolder {
 
     fun updatePlayback(muted: Boolean, speed: Float) {
         val mp = mediaPlayer ?: return
-        runCatching {
+        val clampedSpeed = speed.coerceIn(0.25f, 2.5f)
+        if (lastMuted != muted) {
+            lastMuted = muted
             val vol = if (muted) 0f else 0.75f
-            mp.setVolume(vol, vol)
-            if (prepared) {
-                mp.playbackParams = mp.playbackParams.setSpeed(speed.coerceIn(0.25f, 2.5f))
+            runCatching { mp.setVolume(vol, vol) }
+        }
+        if (prepared && kotlin.math.abs(clampedSpeed - lastSpeed) > 0.01f) {
+            lastSpeed = clampedSpeed
+            runCatching {
+                mp.playbackParams = mp.playbackParams.setSpeed(clampedSpeed)
             }
+        } else if (!prepared) {
+            lastSpeed = clampedSpeed
         }
     }
 
     fun applyScaleTransform(tv: TextureView, fillCrop: Boolean) {
+        val twInt = tv.width
+        val thInt = tv.height
+        if (videoW <= 0 || videoH <= 0 || twInt <= 0 || thInt <= 0) return
+        if (twInt == lastViewW && thInt == lastViewH &&
+            videoW == lastVideoW && videoH == lastVideoH &&
+            lastFillCrop == fillCrop
+        ) {
+            return
+        }
+        lastViewW = twInt
+        lastViewH = thInt
+        lastVideoW = videoW
+        lastVideoH = videoH
+        lastFillCrop = fillCrop
+
         val vw = videoW.toFloat()
         val vh = videoH.toFloat()
-        val tw = tv.width.toFloat()
-        val th = tv.height.toFloat()
-        if (vw <= 0f || vh <= 0f || tw <= 0f || th <= 0f) return
+        val tw = twInt.toFloat()
+        val th = thInt.toFloat()
         val videoAspect = vw / vh
         val viewAspect = tw / th
         val sx: Float
@@ -434,22 +506,30 @@ private class VideoPlayerHolder {
                 sy = 1f
             }
         }
-        val matrix = Matrix().apply {
-            setScale(sx, sy, tw / 2f, th / 2f)
-        }
-        tv.setTransform(matrix)
+        transformMatrix.reset()
+        transformMatrix.setScale(sx, sy, tw / 2f, th / 2f)
+        tv.setTransform(transformMatrix)
     }
 
     fun pause() {
+        desiredPlaying = false
         runCatching { if (prepared && mediaPlayer?.isPlaying == true) mediaPlayer?.pause() }
     }
 
     fun resume() {
+        desiredPlaying = true
         runCatching { if (prepared && mediaPlayer?.isPlaying == false) mediaPlayer?.start() }
     }
 
     fun release() {
         prepared = false
+        desiredPlaying = false
+        lastMuted = null
+        lastViewW = -1
+        lastViewH = -1
+        lastVideoW = -1
+        lastVideoH = -1
+        lastFillCrop = null
         runCatching { mediaPlayer?.stop() }
         runCatching { mediaPlayer?.release() }
         mediaPlayer = null

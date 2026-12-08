@@ -46,6 +46,7 @@ object AudioAndRecorderUnlockHook {
 
     fun hookSettings(module: XposedModule, classLoader: ClassLoader) {
         if (!settingsHooked.compareAndSet(false, true)) return
+        installAudioSystemPropertiesHook(module, classLoader, "com.android.settings")
         installSpeakerAudioParamsHooks(module, classLoader, "com.android.settings")
     }
 

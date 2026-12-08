@@ -149,17 +149,19 @@ object LauncherFlagshipHook {
             }
         }
 
-        // Lift blur max FPS cap to 144Hz when flagship animations are active
-        runCatching {
-            val cls = Class.forName("com.vivo.blur.VivoBlurView", false, classLoader)
-            val m = cls.getDeclaredMethod("setMaxBlurFps", Int::class.javaPrimitiveType).apply { isAccessible = true }
-            module.hook(m).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept { chain ->
-                val cfg = OriginConfigHolder.current()
-                val fps = chain.getArg(0) as? Int ?: 0
-                if (cfg.launcherFlagshipAnims && fps in 1..143) {
-                    return@intercept chain.proceed(arrayOf<Any?>(144))
+        // Consolidated 144Hz blur FPS unlock for VivoBlurView + VivoNativeBlurView in Launcher
+        for (blurCls in listOf("com.vivo.blur.VivoBlurView", "com.vivo.blur.VivoNativeBlurView")) {
+            runCatching {
+                val cls = Class.forName(blurCls, false, classLoader)
+                val m = cls.getDeclaredMethod("setMaxBlurFps", Int::class.javaPrimitiveType).apply { isAccessible = true }
+                module.hook(m).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept { chain ->
+                    val cfg = OriginConfigHolder.current()
+                    val fps = chain.getArg(0) as? Int ?: 0
+                    if ((cfg.launcherFlagshipAnims || cfg.launcherAntiThermalThrottle) && fps in 1..143) {
+                        return@intercept chain.proceed(arrayOf<Any?>(144))
+                    }
+                    chain.proceed()
                 }
-                chain.proceed()
             }
         }
     }

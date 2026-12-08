@@ -295,6 +295,23 @@ class ConfigRepository private constructor(private val appContext: Context) {
         updateAppPrefs { it.copy(dismissedVivoToolNotice = true) }
     }
 
+    fun setAutoCheckUpdate(enabled: Boolean) {
+        updateAppPrefs { it.copy(autoCheckUpdate = enabled) }
+    }
+
+    fun setUpdateChannel(channel: String) {
+        val normalized = if (channel == "NIGHTLY") "NIGHTLY" else "STABLE"
+        updateAppPrefs { it.copy(updateChannel = normalized, skippedUpdateTag = "") }
+    }
+
+    fun setUseGhProxy(enabled: Boolean) {
+        updateAppPrefs { it.copy(useGhProxy = enabled) }
+    }
+
+    fun setSkippedUpdateTag(tag: String) {
+        updateAppPrefs { it.copy(skippedUpdateTag = tag.trim()) }
+    }
+
     fun updateCouiAppearance(transform: (CouiAppearanceState) -> CouiAppearanceState) {
         updateAppPrefs { bundle ->
             val updatedCoui = transform(bundle.coui).copy(studio = bundle.sharedStudio)

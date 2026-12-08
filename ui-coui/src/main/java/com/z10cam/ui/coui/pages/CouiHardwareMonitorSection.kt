@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +46,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.z10cam.core.R as CoreR
 import com.z10cam.core.util.DeviceTelemetryMonitor
 import com.z10cam.core.util.DeviceTelemetrySnapshot
+import com.z10cam.core.util.UserActivityMonitor
 import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.theme.COUITheme
@@ -66,13 +68,19 @@ fun CouiHardwareMonitorSection() {
     var snap by remember { mutableStateOf<DeviceTelemetrySnapshot?>(null) }
     var expandedTile by remember { mutableIntStateOf(-1) } // -1=none, 0=CPU, 1=GPU, 2=RAM, 3=Power
 
-    // Strictly RESUMED-only: closes persistent su shell immediately on ON_PAUSE (0% bg drain).
-    LaunchedEffect(lifecycleOwner) {
+    val windowFocused by UserActivityMonitor.isWindowFocused.collectAsState()
+
+    // Strictly RESUMED + focused: closes persistent su immediately on Recents swipe or ON_PAUSE.
+    LaunchedEffect(lifecycleOwner, windowFocused) {
+        if (!windowFocused) {
+            sampler.onPause()
+            return@LaunchedEffect
+        }
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             try {
                 while (isActive) {
                     snap = DeviceTelemetryMonitor.sample(context, sampler)
-                    delay(1500L)
+                    delay(2000L)
                 }
             } finally {
                 sampler.onPause()
@@ -489,13 +497,16 @@ private fun CouiMiniBar(ratio: Float, color: Color, trackColor: Color) {
 
 @Composable
 private fun CouiSparklineCanvas(values: List<Float>, color: Color, modifier: Modifier) {
+    val linePath = remember { Path() }
+    val fillPath = remember { Path() }
+    val fillColors = remember(color) { listOf(color.copy(alpha = 0.28f), color.copy(alpha = 0.0f)) }
     Canvas(modifier = modifier) {
         if (values.size < 2) return@Canvas
         val w = size.width
         val h = size.height
         val step = w / (values.size - 1).coerceAtLeast(1)
-        val linePath = Path()
-        val fillPath = Path()
+        linePath.reset()
+        fillPath.reset()
         values.forEachIndexed { idx, v ->
             val x = idx * step
             val y = h - (v.coerceIn(0.02f, 1f) * (h - 4f)) - 2f
@@ -513,7 +524,7 @@ private fun CouiSparklineCanvas(values: List<Float>, color: Color, modifier: Mod
         drawPath(
             path = fillPath,
             brush = Brush.verticalGradient(
-                colors = listOf(color.copy(alpha = 0.28f), color.copy(alpha = 0.0f)),
+                colors = fillColors,
                 startY = 0f,
                 endY = h,
             ),

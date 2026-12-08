@@ -11,26 +11,25 @@ import com.z10cam.hooks.origin.OriginConfigHolder
 import com.z10cam.hooks.origin.OriginLiveConfig
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Custom X-axis Haptic, Island Spring Physics & SystemUI Blur FPS guard (`com.vivo.systemuiplugin` / `com.android.systemui`):
+ * Custom X-axis Haptic & Island Spring Physics (`com.vivo.systemuiplugin` / `com.android.systemui`):
  * - Zero background CPU/threads: fires 1 crisp linear-motor click/tick ONLY on real expand/collapse via `MusicCoverFlipHook`.
- * - Tunes Origin Island `SpringForce` stiffness/damping to match `islandSpringPreset`.
- * - Keeps SystemUI `VivoBlurView.setMaxBlurFps` at 120fps when `launcherAntiThermalThrottle` is enabled.
+ * - Tunes Origin Island `SpringForce` stiffness/damping to match `islandSpringPreset` across all loaded ClassLoaders.
  */
 object CustomHapticAndSpringHook {
 
-    private val installed = AtomicBoolean(false)
+    private val hookedLoaders = ConcurrentHashMap.newKeySet<Int>()
 
     @Volatile
     private var lastHapticMs = 0L
 
     fun hook(module: XposedModule, classLoader: ClassLoader) {
-        if (!installed.compareAndSet(false, true)) return
+        if (!hookedLoaders.add(System.identityHashCode(classLoader))) return
         var hooks = 0
 
-        // 1. Island Spring Physics preset on androidx SpringForce inside SystemUIPlugin
+        // Island Spring Physics preset on androidx SpringForce inside SystemUI / SystemUIPlugin
         runCatching {
             val sfCls = Class.forName("androidx.dynamicanimation.animation.SpringForce", false, classLoader)
             runCatching {
@@ -75,23 +74,8 @@ object CustomHapticAndSpringHook {
             }
         }
 
-        // 2. Keep SystemUI / Control Center / Island VivoBlurView at 120fps when warm
-        runCatching {
-            val blurCls = Class.forName("com.vivo.blur.VivoBlurView", false, classLoader)
-            val mFps = blurCls.getDeclaredMethod("setMaxBlurFps", Int::class.javaPrimitiveType)
-                .apply { isAccessible = true }
-            module.hook(mFps).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept { chain ->
-                if (OriginConfigHolder.current().launcherAntiThermalThrottle) {
-                    val fps = chain.getArg(0) as? Int ?: 0
-                    if (fps in 1..119) return@intercept chain.proceed(arrayOf<Any?>(120))
-                }
-                chain.proceed()
-            }
-            hooks++
-        }
-
         if (hooks > 0) {
-            module.log(Log.INFO, OriginLiveConfig.TAG, "[CustomHapticSpring] Installed $hooks hooks in SystemUIPlugin")
+            module.log(Log.INFO, OriginLiveConfig.TAG, "[CustomHapticSpring] Installed $hooks hooks in SystemUI/Plugin")
         }
     }
 

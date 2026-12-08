@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -60,6 +61,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.z10cam.core.model.MiuixAppearanceState
+import com.z10cam.core.util.UserActivityMonitor
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TopAppBar
@@ -573,7 +575,9 @@ fun MiuixFPSMonitor(modifier: Modifier = Modifier) {
         }
     }
 
-    LaunchedEffect(Unit) {
+    val isWindowFocused by UserActivityMonitor.isWindowFocused.collectAsState()
+    LaunchedEffect(isWindowFocused) {
+        if (!isWindowFocused) return@LaunchedEffect
         val capacity = 240
         val samples = LongArray(capacity)
         var head = 0

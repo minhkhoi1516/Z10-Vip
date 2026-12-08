@@ -113,6 +113,7 @@ fun rememberMiuixStudioTabBitmaps(customTabIcons: Map<Int, String>): Map<Int, Im
 fun MiuixStudioBackdropLayer(
     studio: StudioCustomization,
     isDark: Boolean,
+    backdropActive: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     if (!studio.hasActiveBackground) return
@@ -174,7 +175,8 @@ fun MiuixStudioBackdropLayer(
                         muted = studio.bgVideoMuted,
                         fillCrop = studio.bgVideoScaleMode != 0,
                         speed = studio.bgVideoSpeed,
-                        keepScreenOn = studio.keepScreenOn,
+                        needsLocalBlurSync = studio.bgBlurRadius > 0.5f,
+                        needsBackdropClock = backdropActive || studio.bgBlurRadius > 0.5f,
                         modifier = Modifier.fillMaxSize().then(blurModifier),
                     )
                 }
@@ -246,8 +248,9 @@ internal object MiuixVideoFrameClock {
         get() = tickState.longValue
 
     fun notifyFrame() {
+        if (!UserActivityMonitor.isWindowFocused.value) return
         val now = android.os.SystemClock.uptimeMillis()
-        if (now - lastNotifyMs < 40L) return
+        if (now - lastNotifyMs < 80L) return
         lastNotifyMs = now
         tickState.longValue = tickState.longValue + 1L
     }
@@ -259,18 +262,26 @@ internal fun MiuixLoopingVideoSurface(
     muted: Boolean,
     fillCrop: Boolean,
     speed: Float,
-    keepScreenOn: Boolean = false,
+    needsLocalBlurSync: Boolean = false,
+    needsBackdropClock: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val playerHolder = remember(videoFile.absolutePath) { MiuixVideoPlayerHolder() }
-    val lastTouchMs by UserActivityMonitor.lastInteractionElapsedMs.collectAsState()
-
-    LaunchedEffect(lastTouchMs, videoFile.absolutePath) {
-        playerHolder.resume()
+    val windowFocused by UserActivityMonitor.isWindowFocused.collectAsState()
+    var isResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
     }
 
-    LaunchedEffect(muted, speed) {
+    LaunchedEffect(windowFocused, isResumed, videoFile.absolutePath) {
+        if (windowFocused && isResumed) {
+            playerHolder.resume()
+        } else {
+            playerHolder.pause()
+        }
+    }
+
+    LaunchedEffect(muted, speed, videoFile.absolutePath) {
         playerHolder.updatePlayback(muted, speed)
     }
 
@@ -278,10 +289,14 @@ internal fun MiuixLoopingVideoSurface(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
-                    playerHolder.resume()
+                    isResumed = true
+                    if (UserActivityMonitor.isWindowFocused.value) playerHolder.resume()
                 }
                 Lifecycle.Event.ON_PAUSE,
-                Lifecycle.Event.ON_STOP -> playerHolder.pause()
+                Lifecycle.Event.ON_STOP -> {
+                    isResumed = false
+                    playerHolder.pause()
+                }
                 else -> Unit
             }
         }
@@ -292,18 +307,33 @@ internal fun MiuixLoopingVideoSurface(
         }
     }
 
-    AndroidView(
-        modifier = modifier.drawWithContent {
+    val viewModifier = if (needsLocalBlurSync) {
+        modifier.drawWithContent {
             MiuixVideoFrameClock.frameTick
             drawContent()
-        },
+        }
+    } else {
+        modifier
+    }
+
+    AndroidView(
+        modifier = viewModifier,
         factory = { ctx: Context ->
             TextureView(ctx).apply {
-                isOpaque = false
+                isOpaque = true
                 this.keepScreenOn = false
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-                        playerHolder.attach(this@apply, Surface(st), videoFile, muted, fillCrop, speed)
+                        playerHolder.attach(
+                            tv = this@apply,
+                            surf = Surface(st),
+                            file = videoFile,
+                            muted = muted,
+                            fillCrop = fillCrop,
+                            speed = speed,
+                            shouldPlay = UserActivityMonitor.isWindowFocused.value &&
+                                lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+                        )
                     }
 
                     override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
@@ -316,14 +346,15 @@ internal fun MiuixLoopingVideoSurface(
                     }
 
                     override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
-                        this@apply.invalidate()
-                        MiuixVideoFrameClock.notifyFrame()
+                        if (playerHolder.notifyBackdropClock) {
+                            MiuixVideoFrameClock.notifyFrame()
+                        }
                     }
                 }
             }
         },
         update = { tv ->
-            tv.keepScreenOn = false
+            playerHolder.notifyBackdropClock = needsBackdropClock
             playerHolder.applyScaleTransform(tv, fillCrop)
             playerHolder.updatePlayback(muted, speed)
         },
@@ -336,6 +367,17 @@ private class MiuixVideoPlayerHolder {
     private var videoW: Int = 0
     private var videoH: Int = 0
     private var prepared = false
+    private var desiredPlaying = true
+    private var lastMuted: Boolean? = null
+    private var lastSpeed: Float = 1f
+    private var lastViewW: Int = -1
+    private var lastViewH: Int = -1
+    private var lastVideoW: Int = -1
+    private var lastVideoH: Int = -1
+    private var lastFillCrop: Boolean? = null
+    private val transformMatrix = Matrix()
+    @Volatile
+    var notifyBackdropClock: Boolean = false
 
     fun attach(
         tv: TextureView,
@@ -344,9 +386,14 @@ private class MiuixVideoPlayerHolder {
         muted: Boolean,
         fillCrop: Boolean,
         speed: Float,
+        shouldPlay: Boolean,
     ) {
         release()
         surface = surf
+        desiredPlaying = shouldPlay
+        lastMuted = muted
+        val targetSpeed = speed.coerceIn(0.25f, 2.5f)
+        lastSpeed = targetSpeed
         runCatching {
             val mp = MediaPlayer().apply {
                 setAudioAttributes(
@@ -368,15 +415,21 @@ private class MiuixVideoPlayerHolder {
                 }
                 setOnPreparedListener { ready ->
                     prepared = true
-                    runCatching {
-                        ready.playbackParams = ready.playbackParams.setSpeed(speed.coerceIn(0.25f, 2.5f))
+                    if (kotlin.math.abs(lastSpeed - 1f) > 0.01f) {
+                        runCatching {
+                            ready.playbackParams = ready.playbackParams.setSpeed(lastSpeed)
+                        }
                     }
-                    ready.start()
+                    if (desiredPlaying) {
+                        ready.start()
+                    }
                 }
                 setOnCompletionListener { done ->
-                    runCatching {
-                        done.seekTo(0)
-                        done.start()
+                    if (desiredPlaying) {
+                        runCatching {
+                            done.seekTo(0)
+                            done.start()
+                        }
                     }
                 }
                 prepareAsync()
@@ -387,21 +440,42 @@ private class MiuixVideoPlayerHolder {
 
     fun updatePlayback(muted: Boolean, speed: Float) {
         val mp = mediaPlayer ?: return
-        runCatching {
+        val clampedSpeed = speed.coerceIn(0.25f, 2.5f)
+        if (lastMuted != muted) {
+            lastMuted = muted
             val vol = if (muted) 0f else 0.75f
-            mp.setVolume(vol, vol)
-            if (prepared) {
-                mp.playbackParams = mp.playbackParams.setSpeed(speed.coerceIn(0.25f, 2.5f))
+            runCatching { mp.setVolume(vol, vol) }
+        }
+        if (prepared && kotlin.math.abs(clampedSpeed - lastSpeed) > 0.01f) {
+            lastSpeed = clampedSpeed
+            runCatching {
+                mp.playbackParams = mp.playbackParams.setSpeed(clampedSpeed)
             }
+        } else if (!prepared) {
+            lastSpeed = clampedSpeed
         }
     }
 
     fun applyScaleTransform(tv: TextureView, fillCrop: Boolean) {
+        val twInt = tv.width
+        val thInt = tv.height
+        if (videoW <= 0 || videoH <= 0 || twInt <= 0 || thInt <= 0) return
+        if (twInt == lastViewW && thInt == lastViewH &&
+            videoW == lastVideoW && videoH == lastVideoH &&
+            lastFillCrop == fillCrop
+        ) {
+            return
+        }
+        lastViewW = twInt
+        lastViewH = thInt
+        lastVideoW = videoW
+        lastVideoH = videoH
+        lastFillCrop = fillCrop
+
         val vw = videoW.toFloat()
         val vh = videoH.toFloat()
-        val tw = tv.width.toFloat()
-        val th = tv.height.toFloat()
-        if (vw <= 0f || vh <= 0f || tw <= 0f || th <= 0f) return
+        val tw = twInt.toFloat()
+        val th = thInt.toFloat()
         val videoAspect = vw / vh
         val viewAspect = tw / th
         val sx: Float
@@ -423,20 +497,30 @@ private class MiuixVideoPlayerHolder {
                 sy = 1f
             }
         }
-        val matrix = Matrix().apply { setScale(sx, sy, tw / 2f, th / 2f) }
-        tv.setTransform(matrix)
+        transformMatrix.reset()
+        transformMatrix.setScale(sx, sy, tw / 2f, th / 2f)
+        tv.setTransform(transformMatrix)
     }
 
     fun pause() {
+        desiredPlaying = false
         runCatching { if (prepared && mediaPlayer?.isPlaying == true) mediaPlayer?.pause() }
     }
 
     fun resume() {
+        desiredPlaying = true
         runCatching { if (prepared && mediaPlayer?.isPlaying == false) mediaPlayer?.start() }
     }
 
     fun release() {
         prepared = false
+        desiredPlaying = false
+        lastMuted = null
+        lastViewW = -1
+        lastViewH = -1
+        lastVideoW = -1
+        lastVideoH = -1
+        lastFillCrop = null
         runCatching { mediaPlayer?.stop() }
         runCatching { mediaPlayer?.release() }
         mediaPlayer = null

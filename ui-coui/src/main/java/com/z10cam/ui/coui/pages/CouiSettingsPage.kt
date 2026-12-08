@@ -166,7 +166,12 @@ fun CouiSettingsPage(
                 }
             }
 
-            // 4. Developer Telegram Contact Card (live-synced name + avatar, 12h cache)
+            // 4. In-App OTA Updates (Stable / Nightly + gh-proxy, optional)
+            item(key = "app_update_section") {
+                CouiAppUpdateSection(repository = repository)
+            }
+
+            // 5. Developer Telegram Contact Card (live-synced name + avatar, 12h cache)
             item(key = "telegram_contact") {
                 CouiTelegramContactCard(username = "minhkhoi_1516")
             }

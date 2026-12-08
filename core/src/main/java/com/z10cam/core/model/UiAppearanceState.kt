@@ -170,6 +170,11 @@ data class AppPreferencesBundle(
     val customHomeTitle: String = "",
     val customHomeSubtitle: String = "",
     val dismissedVivoToolNotice: Boolean = false,
+    // In-app OTA updater preferences (optional, non-forced, gh-proxy accelerated)
+    val autoCheckUpdate: Boolean = true,
+    val updateChannel: String = "STABLE", // "STABLE" | "NIGHTLY"
+    val useGhProxy: Boolean = true,
+    val skippedUpdateTag: String = "",
     // Unified studio media & visual assets shared across COUI and Miuix so switching UI engines
     // preserves wallpaper, hero card media, and bottom bar custom icons with zero duplication.
     val sharedStudio: StudioCustomization = StudioCustomization(),

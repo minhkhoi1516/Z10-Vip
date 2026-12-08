@@ -73,10 +73,12 @@ import androidx.compose.ui.unit.dp
 import com.z10cam.core.R as CoreR
 import com.z10cam.core.model.AppLanguage
 import com.z10cam.core.prefs.ConfigRepository
+import com.z10cam.core.util.AppUpdateManager
 import com.z10cam.core.util.CameraRestartOutcome
 import com.z10cam.core.util.RootToolkit
 import com.z10cam.core.util.SafeCameraRestarter
 import com.z10cam.ui.miuix.liquid.MiuixIosLiquidGlassNavigationBar
+import com.z10cam.ui.miuix.pages.MiuixAppUpdateDialog
 import com.z10cam.ui.miuix.pages.MiuixCameraPage
 import com.z10cam.ui.miuix.pages.MiuixDiagnosticsPage
 import com.z10cam.ui.miuix.pages.MiuixGameCubePage
@@ -168,6 +170,15 @@ fun MiuixRootApp(
                     sb.state.heightOffset = 0f
                 }
             }
+        }
+
+        LaunchedEffect(Unit) {
+            AppUpdateManager.maybeAutoCheckOnLaunch(
+                context = context,
+                autoCheckEnabled = appPrefs.autoCheckUpdate,
+                channel = appPrefs.updateChannel,
+                skippedTag = appPrefs.skippedUpdateTag,
+            )
         }
 
         BackHandler(enabled = showDiagnosticsOverlay || pagerState.currentPage != 0) {
@@ -623,19 +634,27 @@ fun MiuixRootApp(
                 },
                 floatingActionButtonPosition = appearance.floatingActionButtonPosition.toMiuixFabPos(),
             ) { innerPadding ->
+                val needsVideoBackdropSync = rootBackdrop != null && appearance.studio.bgMode == 3
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .then(if (rootBackdrop != null) Modifier.layerBackdrop(rootBackdrop) else Modifier)
-                        .drawWithContent {
-                            MiuixVideoFrameClock.frameTick
-                            drawContent()
-                        },
+                        .then(
+                            if (needsVideoBackdropSync) {
+                                Modifier.drawWithContent {
+                                    MiuixVideoFrameClock.frameTick
+                                    drawContent()
+                                }
+                            } else {
+                                Modifier
+                            },
+                        ),
                 ) {
                     if (hasCustomBg) {
                         MiuixStudioBackdropLayer(
                             studio = appearance.studio,
                             isDark = isDark,
+                            backdropActive = rootBackdrop != null,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -726,6 +745,8 @@ fun MiuixRootApp(
                     }
                 },
             )
+
+            MiuixAppUpdateDialog(repository = repository)
 
             AnimatedVisibility(
                 visible = appearance.showFPSMonitor,

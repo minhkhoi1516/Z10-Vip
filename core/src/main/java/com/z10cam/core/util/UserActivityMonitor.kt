@@ -16,8 +16,17 @@ object UserActivityMonitor {
     private val _lastInteractionElapsedMs = MutableStateFlow(SystemClock.elapsedRealtime())
     val lastInteractionElapsedMs: StateFlow<Long> = _lastInteractionElapsedMs.asStateFlow()
 
+    private val _isWindowFocused = MutableStateFlow(true)
+    val isWindowFocused: StateFlow<Boolean> = _isWindowFocused.asStateFlow()
+
     fun notifyUserInteraction() {
         _lastInteractionElapsedMs.value = SystemClock.elapsedRealtime()
+    }
+
+    fun setWindowFocused(focused: Boolean) {
+        if (_isWindowFocused.value != focused) {
+            _isWindowFocused.value = focused
+        }
     }
 
     /**

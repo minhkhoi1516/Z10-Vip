@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -78,6 +79,7 @@ import com.materialkolor.scheme.SchemeRainbow
 import com.materialkolor.scheme.SchemeTonalSpot
 import com.materialkolor.scheme.SchemeVibrant
 import com.z10cam.core.model.CouiAppearanceState
+import com.z10cam.core.util.UserActivityMonitor
 import com.z10cam.ui.coui.studio.CouiVideoFrameClock
 import io.github.suqi8.coui.kmp.basic.ScrollBehavior
 import io.github.suqi8.coui.kmp.basic.Text
@@ -517,8 +519,11 @@ fun rememberCouiRootBackdrop(): LayerBackdrop? {
     val appearance = LocalCouiAppearance.current
     if (!appearance.enableBlur || !isRuntimeShaderSupported()) return null
     val bgColor by rememberUpdatedState(COUITheme.colorScheme.background)
+    val isVideoBg by rememberUpdatedState(appearance.studio.bgMode == 3)
     return rememberLayerBackdrop {
-        CouiVideoFrameClock.frameTick
+        if (isVideoBg) {
+            CouiVideoFrameClock.frameTick
+        }
         drawRect(bgColor)
         drawContent()
     }
@@ -844,7 +849,9 @@ fun CouiFPSMonitor(modifier: Modifier = Modifier) {
         }
     }
 
-    LaunchedEffect(Unit) {
+    val isWindowFocused by UserActivityMonitor.isWindowFocused.collectAsState()
+    LaunchedEffect(isWindowFocused) {
+        if (!isWindowFocused) return@LaunchedEffect
         val capacity = 240
         val samples = LongArray(capacity)
         var head = 0

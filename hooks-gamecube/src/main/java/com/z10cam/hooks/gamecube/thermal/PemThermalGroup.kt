@@ -26,7 +26,11 @@ class PemThermalGroup(
 
     private val pluginExecMethods = LinkedHashMap<String, Method>()
     private var cgroupsExecMethod: Method? = null
-    private var thermalTypeMethods = ArrayList<Method>()
+    private val thermalTypeArgMethods = ArrayList<Method>()
+    private val thermalTypeGetterMethods = ArrayList<Method>()
+
+    private fun blockedResult(m: Method): Any? =
+        if (m.returnType == Boolean::class.javaPrimitiveType) false else null
 
     override fun preflight(): Boolean {
         val pluginClasses = listOf(
@@ -39,6 +43,7 @@ class PemThermalGroup(
             "NetworkSpeed" to "com.ueppp.misc.network.NetworkSpeed",
             "OverloadThread" to "com.ueppp.misc.cpu.OverloadThread",
             "ActiveLoadReductionPlugin" to "com.ueppp.misc.cpu.ActiveLoadReductionPlugin",
+            "PowerTuningPlugin" to "com.ueppp.misc.cpu.PowerTuningPlugin",
         )
         for ((key, fqcn) in pluginClasses) {
             val cls = loadClassOrNull(fqcn) ?: continue
@@ -46,22 +51,33 @@ class PemThermalGroup(
             if (m != null) pluginExecMethods[key] = m
         }
 
+        // Explicitly prefer executeCgroupAction (handles *_set CPU/uclamp/freq throttling) over execute (debug only)
         loadClassOrNull("com.ueppp.misc.cpu.Cgroups")?.let { cls ->
-            cgroupsExecMethod = cls.declaredMethods.firstOrNull {
-                it.name == "executeCgroupAction" || it.name == "execute"
-            }?.apply { isAccessible = true }
+            cgroupsExecMethod = (
+                cls.declaredMethods.firstOrNull { it.name == "executeCgroupAction" }
+                    ?: cls.declaredMethods.firstOrNull { it.name == "execute" }
+                )?.apply { isAccessible = true }
         }
 
         loadClassOrNull("com.ueppp.misc.temperature.ThermalTypeConfig")?.let { cls ->
             cls.declaredMethods.forEach { m ->
-                if (m.name == "execute" || (m.parameterTypes.size == 1 && m.parameterTypes[0] == Int::class.javaPrimitiveType)) {
-                    m.isAccessible = true
-                    thermalTypeMethods.add(m)
+                when {
+                    m.parameterTypes.size == 1 && m.parameterTypes[0] == Int::class.javaPrimitiveType -> {
+                        m.isAccessible = true
+                        thermalTypeArgMethods.add(m)
+                    }
+                    m.parameterTypes.isEmpty() && m.returnType == Int::class.javaPrimitiveType -> {
+                        m.isAccessible = true
+                        thermalTypeGetterMethods.add(m)
+                    }
                 }
             }
         }
 
-        return pluginExecMethods.isNotEmpty() || cgroupsExecMethod != null || thermalTypeMethods.isNotEmpty()
+        return pluginExecMethods.isNotEmpty() ||
+            cgroupsExecMethod != null ||
+            thermalTypeArgMethods.isNotEmpty() ||
+            thermalTypeGetterMethods.isNotEmpty()
     }
 
     override fun onInstall() {
@@ -70,7 +86,7 @@ class PemThermalGroup(
                 val cfg = configStore.current()
                 if (cfg.masterEnabled && cfg.thermal.pemHtpPopupBlock) {
                     val action = extractActionArg(chain.args)
-                    if (action in HTP_BROADCAST_ACTIONS) return@hook null
+                    if (action in HTP_BROADCAST_ACTIONS) return@hook blockedResult(m)
                 }
                 chain.proceed()
             }
@@ -81,7 +97,7 @@ class PemThermalGroup(
                 val cfg = configStore.current()
                 if (cfg.masterEnabled && cfg.thermal.pemHtpPopupBlock) {
                     val action = extractActionArg(chain.args)
-                    if (action in HTP_FORCESTOP_ACTIONS) return@hook null
+                    if (action in HTP_FORCESTOP_ACTIONS) return@hook blockedResult(m)
                 }
                 chain.proceed()
             }
@@ -93,7 +109,7 @@ class PemThermalGroup(
                 if (cfg.masterEnabled && cfg.thermal.pemHbmOutdoor) {
                     val action = extractActionArg(chain.args)
                     if (action == "set_hbm_by_temp_change" || action.contains("hbm", ignoreCase = true)) {
-                        return@hook null
+                        return@hook blockedResult(m)
                     }
                 }
                 chain.proceed()
@@ -105,7 +121,7 @@ class PemThermalGroup(
                 val cfg = configStore.current()
                 if (cfg.masterEnabled && cfg.thermal.pemCccSafeBlock) {
                     val action = extractActionArg(chain.args)
-                    if (action in CCC_SAFE_ACTIONS) return@hook null
+                    if (action in CCC_SAFE_ACTIONS) return@hook blockedResult(m)
                 }
                 chain.proceed()
             }
@@ -116,7 +132,7 @@ class PemThermalGroup(
                 val cfg = configStore.current()
                 if (cfg.masterEnabled && cfg.thermal.pemCccSafeBlock) {
                     val action = extractActionArg(chain.args)
-                    if (action in CCC_SAFE_ACTIONS) return@hook null
+                    if (action in CCC_SAFE_ACTIONS) return@hook blockedResult(m)
                 }
                 chain.proceed()
             }
@@ -127,7 +143,7 @@ class PemThermalGroup(
                 val cfg = configStore.current()
                 if (cfg.masterEnabled && cfg.thermal.pemCameraNet) {
                     val action = extractActionArg(chain.args)
-                    if (action in CAMERA_TEMP_ACTIONS) return@hook null
+                    if (action in CAMERA_TEMP_ACTIONS) return@hook blockedResult(m)
                 }
                 chain.proceed()
             }
@@ -139,7 +155,7 @@ class PemThermalGroup(
                 if (cfg.masterEnabled && cfg.thermal.pemCameraNet) {
                     val action = extractActionArg(chain.args)
                     if (action == "wifi_speed_limit_request" || action.contains("speed_limit")) {
-                        return@hook null
+                        return@hook blockedResult(m)
                     }
                 }
                 chain.proceed()
@@ -154,9 +170,20 @@ class PemThermalGroup(
                 val cfg = configStore.current()
                 if (cfg.masterEnabled && cfg.thermal.pemCpuUclamp) {
                     val action = extractActionArg(chain.args)
-                    if (action == "overload_thread_temp_update" || action == "active_load_temp_update") {
-                        return@hook null
+                    if (action in CPU_LOAD_REDUCTION_ACTIONS) {
+                        return@hook blockedResult(m)
                     }
+                }
+                chain.proceed()
+            }
+        }
+
+        pluginExecMethods["PowerTuningPlugin"]?.let { m ->
+            hook(m) { chain ->
+                val cfg = configStore.current()
+                if (cfg.masterEnabled && cfg.thermal.pemCpuUclamp) {
+                    val action = extractActionArg(chain.args)
+                    if (action == "scene_tuning") return@hook blockedResult(m)
                 }
                 chain.proceed()
             }
@@ -168,13 +195,13 @@ class PemThermalGroup(
                 if (cfg.masterEnabled && cfg.thermal.pemCpuUclamp) {
                     val action = extractActionArg(chain.args)
                     // Block *_set throttling while allowing *_clr cleanup releases
-                    if (action.endsWith("_set")) return@hook null
+                    if (action.endsWith("_set")) return@hook blockedResult(m)
                 }
                 chain.proceed()
             }
         }
 
-        thermalTypeMethods.forEach { m ->
+        thermalTypeArgMethods.forEach { m ->
             hook(m) { chain ->
                 val cfg = configStore.current()
                 val level = if (cfg.masterEnabled) cfg.thermal.thermalTypeLevel else 0
@@ -186,6 +213,19 @@ class PemThermalGroup(
                     }
                 }
                 chain.proceed()
+            }
+        }
+
+        thermalTypeGetterMethods.forEach { m ->
+            hook(m) { chain ->
+                val res = chain.proceed()
+                val cfg = configStore.current()
+                val level = if (cfg.masterEnabled) cfg.thermal.thermalTypeLevel else 0
+                if (level in 1..5 && res is Int) {
+                    val mapped = remapThermalType(res, level)
+                    if (mapped != res) return@hook mapped
+                }
+                res
             }
         }
     }
@@ -227,6 +267,13 @@ class PemThermalGroup(
             "front_flash_temp",
             "rear_flash_temp",
             "set_camera_temp_setting",
+        )
+        private val CPU_LOAD_REDUCTION_ACTIONS = setOf(
+            "overload_thread_temp_update",
+            "overload_thread_process_state_set",
+            "overload_thread_system_state_set",
+            "active_load_temp_update",
+            "start_load_tracking",
         )
     }
 }

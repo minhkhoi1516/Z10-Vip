@@ -159,6 +159,12 @@ object OriginHookRouter {
                 safeRun(module, "NotificationBadgeUnlock[sysui]") {
                     NotificationBadgeUnlockHook.hookSystemUiPlugin(module, cl)
                 }
+                safeRun(module, "CustomHapticSpring[sysui]") {
+                    CustomHapticAndSpringHook.hook(module, cl)
+                }
+                safeRun(module, "ThermalAnimUnlock[sysui]") {
+                    ThermalAnimUnlockHook.hookSystemUiBlurFps(module, cl)
+                }
 
                 // The Control Center music card is a separate plugin APK (com.vivo.musicmixcard)
                 // loaded into the SystemUI process with its own ClassLoader.
@@ -264,6 +270,7 @@ object OriginHookRouter {
 
             Z10CamConstants.PEM_PACKAGE -> {
                 safeRun(module, "FcmPushFix[pem]") { FcmPushFixHook.hookPem(module, cl) }
+                safeRun(module, "ThermalAnimUnlock[pem]") { ThermalAnimUnlockHook.hookPem(module, cl) }
             }
         }
     }

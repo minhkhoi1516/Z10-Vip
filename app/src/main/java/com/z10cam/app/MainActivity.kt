@@ -79,6 +79,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         UserActivityMonitor.notifyUserInteraction()
+        UserActivityMonitor.setWindowFocused(true)
         if (::repository.isInitialized) {
             if (repository.appPrefs.value.sharedStudio.keepScreenOn) {
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -89,6 +90,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onPause() {
+        UserActivityMonitor.setWindowFocused(false)
+        super.onPause()
+    }
+
     override fun onUserInteraction() {
         super.onUserInteraction()
         UserActivityMonitor.notifyUserInteraction()
@@ -96,6 +102,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        UserActivityMonitor.setWindowFocused(hasFocus)
         if (hasFocus) {
             UserActivityMonitor.notifyUserInteraction()
         }

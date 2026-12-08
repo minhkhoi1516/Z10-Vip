@@ -58,10 +58,12 @@ import androidx.compose.ui.unit.dp
 import com.z10cam.core.R as CoreR
 import com.z10cam.core.model.AppLanguage
 import com.z10cam.core.prefs.ConfigRepository
+import com.z10cam.core.util.AppUpdateManager
 import com.z10cam.core.util.CameraRestartOutcome
 import com.z10cam.core.util.RootToolkit
 import com.z10cam.core.util.SafeCameraRestarter
 import com.z10cam.ui.coui.liquid.CouiIosLiquidGlassNavigationBar
+import com.z10cam.ui.coui.pages.CouiAppUpdateDialog
 import com.z10cam.ui.coui.pages.CouiCameraPage
 import com.z10cam.ui.coui.pages.CouiDiagnosticsPage
 import com.z10cam.ui.coui.pages.CouiGameCubePage
@@ -157,6 +159,15 @@ fun CouiRootApp(
                     sb.state.heightOffset = 0f
                 }
             }
+        }
+
+        LaunchedEffect(Unit) {
+            AppUpdateManager.maybeAutoCheckOnLaunch(
+                context = context,
+                autoCheckEnabled = appPrefs.autoCheckUpdate,
+                channel = appPrefs.updateChannel,
+                skippedTag = appPrefs.skippedUpdateTag,
+            )
         }
 
         BackHandler(enabled = showDiagnosticsOverlay || pagerState.currentPage != 0) {
@@ -665,19 +676,27 @@ fun CouiRootApp(
                 floatingActionButtonPosition = appearance.floatingActionButtonPosition.toCouiFabPos(),
                 snackbarHost = { SnackbarHost(state = snackbarHostState) },
             ) { innerPadding ->
+                val needsVideoBackdropSync = rootBackdrop != null && appearance.studio.bgMode == 3
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .then(if (rootBackdrop != null) Modifier.layerBackdrop(rootBackdrop) else Modifier)
-                        .drawWithContent {
-                            CouiVideoFrameClock.frameTick
-                            drawContent()
-                        },
+                        .then(
+                            if (needsVideoBackdropSync) {
+                                Modifier.drawWithContent {
+                                    CouiVideoFrameClock.frameTick
+                                    drawContent()
+                                }
+                            } else {
+                                Modifier
+                            },
+                        ),
                 ) {
                     if (hasCustomBg) {
                         CouiStudioBackdropLayer(
                             studio = appearance.studio,
                             isDark = isDark,
+                            backdropActive = rootBackdrop != null,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -759,6 +778,8 @@ fun CouiRootApp(
                     }
                 },
             )
+
+            CouiAppUpdateDialog(repository = repository)
 
             AnimatedVisibility(
                 visible = appearance.showFPSMonitor,

@@ -178,7 +178,12 @@ fun MiuixSettingsPage(
                 }
             }
 
-            // 4. Developer Telegram Contact Card (live-synced name + avatar, 12h cache)
+            // 4. In-App OTA Updates (Stable / Nightly + gh-proxy, optional)
+            item(key = "miuix_app_update") {
+                MiuixAppUpdateSection(repository = repository, backdrop = backdrop)
+            }
+
+            // 5. Developer Telegram Contact Card (live-synced name + avatar, 12h cache)
             item(key = "miuix_telegram_contact") {
                 MiuixTelegramContactCard(username = "minhkhoi_1516")
             }
