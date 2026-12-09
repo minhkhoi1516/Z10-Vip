@@ -1,0 +1,106 @@
+name: Nightly Build
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 18 * * *'
+
+permissions:
+  contents: write
+
+jobs:
+  build-nightly:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 10
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode Release Keystore (if configured)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > release.jks
+            cat <<EOF > keystore.properties
+          storeFile=release.jks
+          storePassword=$KEYSTORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          EOF
+          fi
+
+      - name: Assemble Release APK
+        run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Prepare Release Metadata
+        id: meta
+        run: |
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          BUILD_DATE=$(date -u +%Y%m%d)
+          TAG="nightly-${BUILD_DATE}-${SHORT_SHA}"
+          APK_OUT="Z10Vip-${TAG}-release.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$APK_OUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "apk=$APK_OUT" >> "$GITHUB_OUTPUT"
+          git log -n 8 --pretty=format:"- %s (%h)" > release_notes.md
+
+      - name: Publish Nightly Pre-Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "Z10 Vip Nightly (${{ steps.meta.outputs.tag }})"
+          prerelease: true
+          body_path: release_notes.md
+          files: ${{ steps.meta.outputs.apk }}
+
+      - name: Sync update.json Nightly Manifest
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          APK: ${{ steps.meta.outputs.apk }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          p = Path("update.json")
+          data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {"schemaVersion": 1, "stable": None, "nightly": None}
+          tag = os.environ["TAG"]
+          apk = os.environ["APK"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          notes = Path("release_notes.md").read_text(encoding="utf-8").strip() if Path("release_notes.md").exists() else ""
+          data["nightly"] = {
+              "tagName": tag,
+              "title": f"Z10 Vip Nightly ({tag})",
+              "changelog": notes,
+              "isNightly": True,
+              "publishedAt": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+              "apkName": apk,
+              "apkDownloadUrl": f"https://github.com/{repo}/releases/download/{tag}/{apk}",
+              "apkSizeBytes": Path(apk).stat().st_size,
+              "htmlUrl": f"https://github.com/{repo}/releases/tag/{tag}",
+          }
+          p.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add update.json
+          git diff --cached --quiet || (git commit -m "chore(ota): update nightly manifest (${{ steps.meta.outputs.tag }})" && git push origin HEAD:main)
+          
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add update.json
+          git diff --cached --quiet || (git commit -m "chore(ota): update nightly manifest (${{ steps.meta.outputs.tag }})" && git push origin HEAD:main)
