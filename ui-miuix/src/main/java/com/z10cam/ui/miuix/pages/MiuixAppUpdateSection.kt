@@ -89,6 +89,7 @@ fun MiuixAppUpdateSection(
                             channel = appPrefs.updateChannel,
                             ignoreSkippedTag = true,
                             skippedTag = appPrefs.skippedUpdateTag,
+                            useGhProxy = appPrefs.useGhProxy,
                         )
                     ) {
                         is UpdateCheckOutcome.UpdateAvailable -> Unit

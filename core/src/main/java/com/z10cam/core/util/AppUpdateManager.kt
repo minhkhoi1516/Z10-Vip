@@ -21,6 +21,26 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 @Serializable
+private data class OtaManifestDto(
+    val schemaVersion: Int = 1,
+    val stable: OtaChannelEntryDto? = null,
+    val nightly: OtaChannelEntryDto? = null,
+)
+
+@Serializable
+private data class OtaChannelEntryDto(
+    val tagName: String = "",
+    val title: String = "",
+    val changelog: String = "",
+    val isNightly: Boolean = false,
+    val publishedAt: String = "",
+    val apkName: String = "",
+    val apkDownloadUrl: String = "",
+    val apkSizeBytes: Long = 0L,
+    val htmlUrl: String = "",
+)
+
+@Serializable
 private data class GhReleaseDto(
     @SerialName("tag_name") val tagName: String = "",
     val name: String = "",
@@ -67,18 +87,24 @@ enum class ApkInstallOutcome {
 /**
  * Optional, non-forced in-app OTA updater for Z10 Vip (`minhkhoi1516/Z10-Vip`).
  * - Supports Stable & Nightly release channels.
- * - Accelerates APK downloads via `gh-proxy` mirrors (`gh-proxy.com` -> `ghfast.top` -> direct GitHub).
+ * - Tier 1: Zero-rate-limit static `update.json` fetched via `gh-proxy` mirrors -> raw GitHub.
+ * - Tier 2: Automatic fallback to GitHub Releases API with `If-None-Match` ETag caching (304 = 0 quota).
+ * - Accelerates APK downloads via verified `gh-proxy` mirrors with direct GitHub fallback.
  * - Verifies downloaded APK package identity (`com.arya.z10suite`) before invoking system installer.
  */
 object AppUpdateManager {
 
     const val REPO_OWNER = "minhkhoi1516"
     const val REPO_NAME = "Z10-Vip"
+    private const val MANIFEST_RAW_URL =
+        "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/main/update.json"
     private const val RELEASES_API = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases?per_page=15"
     private const val USER_AGENT = "Z10Vip-OTA/1.0"
 
     private val GH_PROXY_PREFIXES = listOf(
         "gh-proxy.com" to "https://gh-proxy.com/",
+        "edgeone.gh-proxy.org" to "https://edgeone.gh-proxy.org/",
+        "gh-proxy.org" to "https://gh-proxy.org/",
         "ghfast.top" to "https://ghfast.top/",
     )
 
@@ -128,6 +154,7 @@ object AppUpdateManager {
         autoCheckEnabled: Boolean,
         channel: String,
         skippedTag: String,
+        useGhProxy: Boolean = true,
     ) {
         if (!autoCheckEnabled || autoCheckAttempted) return
         autoCheckAttempted = true
@@ -136,6 +163,7 @@ object AppUpdateManager {
             channel = channel,
             ignoreSkippedTag = false,
             skippedTag = skippedTag,
+            useGhProxy = useGhProxy,
         )
         if (outcome is UpdateCheckOutcome.UpdateAvailable) {
             _pendingUpdate.value = outcome.release
@@ -147,76 +175,176 @@ object AppUpdateManager {
         channel: String,
         ignoreSkippedTag: Boolean,
         skippedTag: String,
+        useGhProxy: Boolean = true,
     ): UpdateCheckOutcome {
         val currentVer = installedVersionName(context)
         if (_isChecking.value) return UpdateCheckOutcome.UpToDate(currentVer)
         _isChecking.value = true
         return try {
             withContext(Dispatchers.IO) {
-                val conn = (URL(RELEASES_API).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 10_000
-                    readTimeout = 10_000
-                    setRequestProperty("Accept", "application/vnd.github+json")
-                    setRequestProperty("User-Agent", USER_AGENT)
+                val wantNightly = channel.equals("NIGHTLY", ignoreCase = true)
+
+                // Tier 1: Static update.json via gh-proxy -> raw GitHub (0 API rate-limit)
+                val manifestInfo = fetchReleaseFromManifest(wantNightly, useGhProxy)
+                var info = manifestInfo
+                // On manual check, if manifest matches installed version, do a cheap ETag-cached API
+                // probe (304 costs 0 quota) so manually published GitHub Releases are still found.
+                if (info == null || (ignoreSkippedTag && !isNewerThanInstalled(currentVer, info))) {
+                    when (val apiRes = fetchReleaseFromGitHubApi(context, wantNightly, currentVer)) {
+                        is ApiFetchResult.Found -> info = apiRes.release
+                        is ApiFetchResult.Outcome -> if (info == null) return@withContext apiRes.outcome
+                    }
                 }
-                try {
-                    val code = conn.responseCode
-                    if (code == 404) {
-                        return@withContext UpdateCheckOutcome.NoPublicRelease(currentVer)
-                    }
-                    if (code !in 200..299) {
-                        return@withContext UpdateCheckOutcome.Failed("HTTP $code")
-                    }
-                    val raw = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                    val releases = json.decodeFromString<List<GhReleaseDto>>(raw)
-                        .filter { !it.draft && it.assets.any { a -> a.name.endsWith(".apk", ignoreCase = true) } }
-                    if (releases.isEmpty()) {
-                        return@withContext UpdateCheckOutcome.NoPublicRelease(currentVer)
-                    }
+                val resolved = info ?: return@withContext UpdateCheckOutcome.NoPublicRelease(currentVer)
 
-                    val wantNightly = channel.equals("NIGHTLY", ignoreCase = true)
-                    val chosen = if (wantNightly) {
-                        releases.maxByOrNull { it.publishedAt }
-                    } else {
-                        releases.filter { !it.prerelease && !isNightlyTag(it.tagName) }
-                            .maxByOrNull { it.publishedAt }
-                    } ?: return@withContext UpdateCheckOutcome.NoPublicRelease(currentVer)
-
-                    val apkAsset = chosen.assets.firstOrNull {
-                        it.name.endsWith(".apk", ignoreCase = true) && it.name.contains("release", ignoreCase = true)
-                    } ?: chosen.assets.first { it.name.endsWith(".apk", ignoreCase = true) }
-
-                    val info = AppReleaseInfo(
-                        tagName = chosen.tagName.ifBlank { chosen.name },
-                        title = chosen.name.ifBlank { chosen.tagName },
-                        changelog = chosen.body.trim(),
-                        isNightly = chosen.prerelease || isNightlyTag(chosen.tagName),
-                        publishedAt = chosen.publishedAt.take(10),
-                        apkName = apkAsset.name,
-                        apkDownloadUrl = apkAsset.browserDownloadUrl,
-                        apkSizeBytes = apkAsset.size,
-                        htmlUrl = chosen.htmlUrl,
-                    )
-
-                    if (!isNewerThanInstalled(currentVer, info)) {
-                        return@withContext UpdateCheckOutcome.UpToDate(currentVer)
-                    }
-                    if (!ignoreSkippedTag && skippedTag.isNotBlank() && skippedTag == info.tagName) {
-                        return@withContext UpdateCheckOutcome.UpToDate(currentVer)
-                    }
-                    if (ignoreSkippedTag) {
-                        _pendingUpdate.value = info
-                    }
-                    UpdateCheckOutcome.UpdateAvailable(info, currentVer)
-                } finally {
-                    conn.disconnect()
+                if (!isNewerThanInstalled(currentVer, resolved)) {
+                    return@withContext UpdateCheckOutcome.UpToDate(currentVer)
                 }
+                if (!ignoreSkippedTag && skippedTag.isNotBlank() && skippedTag == resolved.tagName) {
+                    return@withContext UpdateCheckOutcome.UpToDate(currentVer)
+                }
+                if (ignoreSkippedTag) {
+                    _pendingUpdate.value = resolved
+                }
+                UpdateCheckOutcome.UpdateAvailable(resolved, currentVer)
             }
         } catch (t: Throwable) {
             UpdateCheckOutcome.Failed(t.message ?: t.javaClass.simpleName)
         } finally {
             _isChecking.value = false
+        }
+    }
+
+    private sealed class ApiFetchResult {
+        data class Found(val release: AppReleaseInfo) : ApiFetchResult()
+        data class Outcome(val outcome: UpdateCheckOutcome) : ApiFetchResult()
+    }
+
+    private fun fetchReleaseFromManifest(wantNightly: Boolean, useGhProxy: Boolean): AppReleaseInfo? {
+        val urls = buildMirrorChain(MANIFEST_RAW_URL, useGhProxy).map { it.second }
+        for (urlStr in urls) {
+            val parsed = runCatching {
+                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = true
+                    connectTimeout = 7_000
+                    readTimeout = 7_000
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("User-Agent", USER_AGENT)
+                }
+                try {
+                    if (conn.responseCode !in 200..299) return@runCatching null
+                    val raw = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    if (!raw.trimStart().startsWith("{")) return@runCatching null
+                    json.decodeFromString<OtaManifestDto>(raw)
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull() ?: continue
+
+            val stable = parsed.stable?.toReleaseInfo(defaultNightly = false)
+            val nightly = parsed.nightly?.toReleaseInfo(defaultNightly = true)
+            val chosen = if (wantNightly) {
+                when {
+                    nightly != null && stable != null ->
+                        if (nightly.publishedAt >= stable.publishedAt) nightly else stable
+                    nightly != null -> nightly
+                    else -> stable
+                }
+            } else {
+                stable
+            }
+            if (chosen != null) return chosen
+        }
+        return null
+    }
+
+    private fun OtaChannelEntryDto.toReleaseInfo(defaultNightly: Boolean): AppReleaseInfo? {
+        if (tagName.isBlank() || apkDownloadUrl.isBlank()) return null
+        return AppReleaseInfo(
+            tagName = tagName,
+            title = title.ifBlank { tagName },
+            changelog = changelog.trim(),
+            isNightly = isNightly || defaultNightly || isNightlyTag(tagName),
+            publishedAt = publishedAt.take(10),
+            apkName = apkName.ifBlank { "Z10Vip-$tagName-release.apk" },
+            apkDownloadUrl = apkDownloadUrl,
+            apkSizeBytes = apkSizeBytes.coerceAtLeast(0L),
+            htmlUrl = htmlUrl.ifBlank { "https://github.com/$REPO_OWNER/$REPO_NAME/releases/tag/$tagName" },
+        )
+    }
+
+    private fun fetchReleaseFromGitHubApi(
+        context: Context,
+        wantNightly: Boolean,
+        currentVer: String,
+    ): ApiFetchResult {
+        val cacheDir = File(context.cacheDir, "ota_api_cache").apply { mkdirs() }
+        val etagFile = File(cacheDir, "releases.etag")
+        val bodyFile = File(cacheDir, "releases.json")
+        val savedEtag = runCatching { etagFile.takeIf { it.isFile }?.readText(Charsets.UTF_8)?.trim() }.getOrNull()
+
+        val conn = (URL(RELEASES_API).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10_000
+            readTimeout = 10_000
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("User-Agent", USER_AGENT)
+            if (!savedEtag.isNullOrBlank() && bodyFile.isFile) {
+                setRequestProperty("If-None-Match", savedEtag)
+            }
+        }
+        try {
+            val code = conn.responseCode
+            val raw = when {
+                code == 304 && bodyFile.isFile -> bodyFile.readText(Charsets.UTF_8)
+                code == 404 -> return ApiFetchResult.Outcome(UpdateCheckOutcome.NoPublicRelease(currentVer))
+                code in 200..299 -> {
+                    val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val newEtag = conn.getHeaderField("ETag")?.trim()
+                    if (!newEtag.isNullOrBlank()) {
+                        runCatching {
+                            etagFile.writeText(newEtag, Charsets.UTF_8)
+                            bodyFile.writeText(text, Charsets.UTF_8)
+                        }
+                    }
+                    text
+                }
+                else -> return ApiFetchResult.Outcome(UpdateCheckOutcome.Failed("HTTP $code"))
+            }
+
+            val releases = json.decodeFromString<List<GhReleaseDto>>(raw)
+                .filter { !it.draft && it.assets.any { a -> a.name.endsWith(".apk", ignoreCase = true) } }
+            if (releases.isEmpty()) {
+                return ApiFetchResult.Outcome(UpdateCheckOutcome.NoPublicRelease(currentVer))
+            }
+
+            val chosen = if (wantNightly) {
+                releases.maxByOrNull { it.publishedAt }
+            } else {
+                releases.filter { !it.prerelease && !isNightlyTag(it.tagName) }
+                    .maxByOrNull { it.publishedAt }
+            } ?: return ApiFetchResult.Outcome(UpdateCheckOutcome.NoPublicRelease(currentVer))
+
+            val apkAsset = chosen.assets.firstOrNull {
+                it.name.endsWith(".apk", ignoreCase = true) && it.name.contains("release", ignoreCase = true)
+            } ?: chosen.assets.first { it.name.endsWith(".apk", ignoreCase = true) }
+
+            return ApiFetchResult.Found(
+                AppReleaseInfo(
+                    tagName = chosen.tagName.ifBlank { chosen.name },
+                    title = chosen.name.ifBlank { chosen.tagName },
+                    changelog = chosen.body.trim(),
+                    isNightly = chosen.prerelease || isNightlyTag(chosen.tagName),
+                    publishedAt = chosen.publishedAt.take(10),
+                    apkName = apkAsset.name,
+                    apkDownloadUrl = apkAsset.browserDownloadUrl,
+                    apkSizeBytes = apkAsset.size,
+                    htmlUrl = chosen.htmlUrl,
+                ),
+            )
+        } finally {
+            conn.disconnect()
         }
     }
 

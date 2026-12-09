@@ -178,6 +178,7 @@ fun MiuixRootApp(
                 autoCheckEnabled = appPrefs.autoCheckUpdate,
                 channel = appPrefs.updateChannel,
                 skippedTag = appPrefs.skippedUpdateTag,
+                useGhProxy = appPrefs.useGhProxy,
             )
         }
 

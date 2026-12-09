@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "stable": {
+    "tagName": "v1.0.0",
+    "title": "Z10 Vip v1.0.0",
+    "changelog": "Initial public release: Native SurfaceFlinger 3-OS animations (iOS 26/27, ColorOS 17, HyperOS 4), safe PEM thermal & high-refresh uncork, smooth dual UI (COUI/Miuix) Recents swipe, Camera/Gallery/GameCube Q1/OriginOS unlocks, and optional in-app OTA updater.",
+    "isNightly": false,
+    "publishedAt": "2026-12-09",
+    "apkName": "Z10Vip-v1.0.0-release.apk",
+    "apkDownloadUrl": "https://github.com/minhkhoi1516/Z10-Vip/releases/download/v1.0.0/Z10Vip-v1.0.0-release.apk",
+    "apkSizeBytes": 17897533,
+    "htmlUrl": "https://github.com/minhkhoi1516/Z10-Vip/releases/tag/v1.0.0"
+  },
+  "nightly": null
+}
